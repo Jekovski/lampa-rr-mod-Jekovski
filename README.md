@@ -63,11 +63,6 @@ https://jekovski.github.io/lampa-rr-mod-Jekovski/rr-jekovski.js
 | `DESCRIPTION.md` | короткое описание для каталогов / постов |
 | `LICENSE` | MIT |
 
-## GitHub Pages
-
-1. Залей репозиторий на GitHub
-2. Settings → Pages → Branch `main` / `master` → `/ (root)`
-3. Плагин: `https://jekovski.github.io/lampa-rr-mod-Jekovski/rr-jekovski.js`
 
 ## Лицензия
 
