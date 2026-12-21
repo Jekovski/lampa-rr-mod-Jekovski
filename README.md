@@ -2,18 +2,51 @@
 
 **Версия 1.1.4** — плагин [Radio Record](https://www.radiorecord.ru/) для [Lampa](https://github.com/yumata/lampa).
 
-Один файл `rr-jekovski.js`: добавил URL в расширения — работает на ТВ, Android и Web. Свой сервер не нужен.
+Добавил одну ссылку в расширения — работает на ТВ, Android и Web. Свой сервер не нужен (но можно поставить и на свой Lampac NextGen).
 
 ## Установка
 
-1. Lampa → **Настройки** → **Расширения / Плагины** → **Добавить**
-2. Вставь URL на `rr-jekovski.js` (GitHub Pages / свой хост / Lampac NextGen):
+Есть два способа — выбери **один**.
+
+### Способ 1. Как расширение (для всех)
+
+Свой сервер не нужен. Подходит для ТВ, Android и браузера.
+
+1. Lampa → **Настройки** → **Расширения** → **Добавить**
+2. Вставь ссылку:
 
 ```text
 https://jekovski.github.io/lampa-rr-mod-Jekovski/rr-jekovski.js
 ```
 
-3. Перезапусти Lampa → в меню пункт **Record JK**
+3. Перезапусти Lampa → в меню появится **Record JK**
+
+Свои станции хранятся на этом устройстве.
+
+### Способ 2. На свой сервер Lampac NextGen
+
+Для тех, у кого свой Lampac NextGen: плагин сам появится во всех Lampa с этого сервера, а список «Свои» станет общим для всех устройств.
+
+1. Скопируй папку [`mods/RRJK`](mods/RRJK) из репозитория в папку `mods/` на сервере (рядом с `init.conf`; в Docker — смонтированная `/lampac/mods`):
+
+```text
+lampac/
+├── init.conf
+└── mods/
+    └── RRJK/
+        ├── manifest.json
+        ├── ModInit.cs
+        ├── rr-jekovski.js
+        └── …
+```
+
+2. Перезапусти Lampac
+3. Перезапусти Lampa → в меню появится **Record JK** (ссылку добавлять не нужно)
+
+Подробнее и настройки — [`mods/RRJK/README.md`](mods/RRJK/README.md).
+
+> ⚠️ Не ставь оба способа на одно устройство — будет два пункта Record JK.
+> Если стоит модуль на сервере, а хочешь версию с GitHub — отключи в «Расширениях» запись Record JK с сервера.
 
 ## Возможности
 
@@ -46,7 +79,7 @@ https://jekovski.github.io/lampa-rr-mod-Jekovski/rr-jekovski.js
 | Экспорт / импорт JSON | перенести список вручную |
 | Выключить синхронизацию | только локальный Storage |
 
-Общий список «Свои» на нескольких ТВ: модуль Lampac NextGen **RRJK** (`mods/RRJK/`, см. [`mods/RRJK/README.md`](mods/RRJK/README.md)).
+Общий список «Свои» на нескольких ТВ без настроек — установка на сервер (см. «Способ 2» выше).
 
 ## Now Playing
 
