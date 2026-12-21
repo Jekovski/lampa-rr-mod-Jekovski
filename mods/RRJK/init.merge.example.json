@@ -1,0 +1,8 @@
+{
+  "RRJK": {
+    "enable": true,
+    "auto_plugin": true,
+    "data_dir": "database/rrjk",
+    "write_token": ""
+  }
+}

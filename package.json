@@ -1,0 +1,17 @@
+{
+  "name": "lampa-rr-mod-jekovski",
+  "version": "1.1.4",
+  "description": "Radio Record plugin for Lampa — stations, genres, Now Playing, custom stations + NextGen RRJK mod",
+  "main": "rr-jekovski.js",
+  "private": true,
+  "license": "MIT",
+  "keywords": [
+    "lampa",
+    "plugin",
+    "radio",
+    "radiorecord",
+    "jekovski",
+    "lampac",
+    "nextgen"
+  ]
+}

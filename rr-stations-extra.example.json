@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example FM",
+    "stream_320": "https://example.com/stream.aac",
+    "icon_gray": "https://example.com/icon.png",
+    "genre": [{ "name": "CUSTOM" }],
+    "sort": -1
+  }
+]

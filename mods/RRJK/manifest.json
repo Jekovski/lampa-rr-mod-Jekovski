@@ -1,0 +1,12 @@
+{
+  "name": "RRJK",
+  "description": "Radio Record · Jekovski — плагин Lampa и sync списка «Свои»",
+  "version": "1.0.0",
+  "enable": true,
+  "dynamic": true,
+  "tree": [
+    "Models",
+    "Controllers",
+    "ModInit.cs"
+  ]
+}
