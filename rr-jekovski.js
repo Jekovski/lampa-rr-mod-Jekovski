@@ -1,6 +1,6 @@
 /**
  * Lampa RR Mod — Jekovski
- * Version: 1.3.0
+ * Version: 1.4.0
  *
  * Публичный плагин Radio Record для Lampa.
  * Добавь URL rr-jekovski.js в настройки → расширения — и готово.
@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.3.0';
+  var PLUGIN_VERSION = '1.4.0';
   var PLUGIN_ID = 'rr_jekovski';
   var MENU_TITLE = 'Record JK';
   var PAGE_TITLE = 'Radio Record · Jekovski';
@@ -25,6 +25,7 @@
   var STORAGE_NP_HEAD = 'rr_jekovski_np_head';
   var STORAGE_NP_BUTTON = 'rr_jekovski_np_button';
   var STORAGE_BARS = 'rr_jekovski_bars';
+  var STORAGE_FONT = 'rr_jekovski_font';
   var STORAGE_BARS_STYLE = 'rr_jekovski_bars_style';
   var STORAGE_BARS_FROM = 'rr_jekovski_bars_from';
   var HOME_SYNC_FILE = 'rr-stations-extra.json';
@@ -1505,6 +1506,135 @@
     };
   }
 
+  /**
+   * Стили шрифта: шапка, строка трека, кнопка JK — [семейство, насыщенность, размер em, заглавные].
+   * Высота строк от шрифта не зависит (см. fontCss). Не загрузился — остаётся шрифт Lampa.
+   */
+  var FONT_DEFAULT = 'gta6';
+  var fontReady = {};
+  var OSWALD_TRACK = ['Oswald', 400, 0.56];
+  var FONTS = {
+    gta6: {
+      name: 'GTA 6: закат',
+      load: 'Sofia+Sans+Extra+Condensed:wght@800&family=Oswald:wght@400',
+      head: ['Sofia Sans Extra Condensed', 800, 1.26, true],
+      track: OSWALD_TRACK,
+      button: ['Sofia Sans Extra Condensed', 800, 1.18, true],
+      sunset: true
+    },
+    gta6wide: {
+      name: 'GTA 6: широкий',
+      load: 'Unbounded:wght@800&family=Oswald:wght@400',
+      head: ['Unbounded', 800, 0.68],
+      track: OSWALD_TRACK,
+      button: ['Unbounded', 800, 0.74],
+      sunset: true
+    },
+    gta5: {
+      name: 'GTA 5: узкий',
+      load: 'Oswald:wght@400;500',
+      head: ['Oswald', 500, 0.9, true],
+      track: OSWALD_TRACK,
+      button: ['Oswald', 500, 0.9, true]
+    },
+    gta5script: {
+      name: 'GTA 5: рукописный',
+      load: 'Lobster&family=Oswald:wght@400',
+      head: ['Lobster', 400, 1],
+      track: OSWALD_TRACK,
+      button: ['Lobster', 400, 1.05]
+    },
+    gta5logo: {
+      name: 'GTA 5: логотип',
+      load: 'Seymour+One&family=Oswald:wght@500',
+      head: ['Seymour One', 400, 0.74],
+      track: ['Oswald', 500, 0.56],
+      button: ['Seymour One', 400, 0.74]
+    },
+    plain: { name: 'Обычный' }
+  };
+
+  function fontId() {
+    var id = String(Lampa.Storage.get(STORAGE_FONT, FONT_DEFAULT));
+    return FONTS[id] ? id : FONT_DEFAULT;
+  }
+
+  function applyFontClass(node) {
+    var id = fontId();
+    Object.keys(FONTS).forEach(function (key) {
+      node.toggleClass('rrj-font-' + key, key === id && !!fontReady[key]);
+    });
+    node.toggleClass('rrj-sunset', !!FONTS[id].sunset);
+  }
+
+  // Подгружаем только выбранный шрифт; done — когда можно заново измерить ширину текста
+  function loadFont(done) {
+    var id = fontId();
+    var font = FONTS[id];
+    var linkId = 'rrj-font-' + id;
+    if (!font.load || fontReady[id] || document.getElementById(linkId)) return;
+
+    function ready() {
+      fontReady[id] = true;
+      done();
+    }
+
+    var link = document.createElement('link');
+    link.id = linkId;
+    link.rel = 'stylesheet';
+    link.href = 'https://fonts.googleapis.com/css2?family=' + font.load + '&display=swap';
+    link.onload = function () {
+      if (!document.fonts || !document.fonts.load) return setTimeout(ready, 1500);
+      var waits = [font.head, font.track, font.button].map(function (f) {
+        return document.fonts.load(f[1] + ' 16px "' + f[0] + '"', 'Radio Радио');
+      });
+      Promise.all(waits).then(
+        function (res) {
+          if (res[0].length && res[1].length) ready();
+        },
+        function () {}
+      );
+    };
+    link.onerror = function () {
+      if (link.parentNode) link.parentNode.removeChild(link); // попробуем в другой раз
+    };
+    document.head.appendChild(link);
+  }
+
+  function fontCss() {
+    // line-height подобран так, чтобы высота строки в шапке и кнопке была одинаковой у всех шрифтов
+    function rule(selector, f, height, width) {
+      return (
+        selector + '{font-family:"' + f[0] + '",sans-serif;font-weight:' + f[1] + ';font-size:' + f[2] + 'em' +
+        ';line-height:' + (height / f[2]).toFixed(3) + (f[3] ? ';text-transform:uppercase' : '') +
+        (width ? ';min-width:' + (3.7 / f[2]).toFixed(2) + 'em;max-width:' + (11 / f[2]).toFixed(2) + 'em' : '') + '}'
+      );
+    }
+    var css = Object.keys(FONTS).map(function (key) {
+      var f = FONTS[key];
+      if (!f.head) return '';
+      var root = '.rrj-font-' + key + ' ';
+      return (
+        rule(root + '.rrj-head__name', f.head, 1.15) +
+        rule(root + '.rrj-head__track', f.track, 0.783) +
+        rule(root + '.rrj-player__name', f.button, 1.25, true)
+      );
+    }).join('');
+
+    var pink = '#FF6F91';
+    var on = '.rrj-player.rrj-sunset:not(.focus)';
+    return css +
+      '.rrj-sunset .rrj-head__name{display:inline-block;max-width:100%;vertical-align:top;color:#FF7F8E;background:-webkit-linear-gradient(left,#FFB45E,#FF5F8F 55%,#B06BFF);background:linear-gradient(90deg,#FFB45E,#FF5F8F 55%,#B06BFF);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}' +
+      '.rrj-sunset .rrj-head__track{color:#FF9EBB}' +
+      '.rrj-player.rrj-sunset{border-color:rgba(255,111,145,.6);box-shadow:0 0 .7em rgba(255,111,145,.25)}' +
+      '.rrj-player.rrj-sunset.focus{background:' + pink + ';border-color:' + pink + '}' +
+      '.rrj-player.rrj-sunset.focus .rrj-player__badge{color:' + pink + '}' +
+      on + ' .rrj-player__badge,' + on + ' .rrj-player__button i,' + on + '.stop .rrj-player__button:after{background:' + pink + '}' +
+      on + '.stop .rrj-player__button{border-color:' + pink + '}' +
+      on + '.loading .rrj-player__button:before{border-top-color:' + pink + '}' +
+      on + '.rrj-bars-5 .rrj-player__button i+i{background:none;border-color:' + pink + '}';
+  }
+
   // Виды индикатора: bands — границы полос в бинах FFT (~90 Гц на бин), map — какая полоса у какого элемента
   var BANDS_4 = [[1, 3], [3, 9], [9, 30], [30, 90]];
   var BAR_STYLES = {
@@ -1760,18 +1890,29 @@
 
       if (!onPage) return; // чужой заголовок не трогаем, Lampa ставит его сама
       var title = $('.head .head__title').first();
-      var row = title.find('.rrj-head__track');
-      if (!inHead || !currentTrack) {
-        if (row.length) title.text(PAGE_TITLE);
-        return;
-      }
-      if (!row.length) {
+      var head = title.find('.rrj-head');
+      if (!head.length) {
         title.html('<div class="rrj-head"><div class="rrj-head__name"></div><div class="rrj-head__track"></div></div>');
-        title.find('.rrj-head__name').text(PAGE_TITLE);
-        row = title.find('.rrj-head__track');
+        head = title.find('.rrj-head');
+        head.find('.rrj-head__name').text(PAGE_TITLE);
       }
-      setTicker(row, currentTrack);
+      applyFontClass(head);
+      var row = head.find('.rrj-head__track');
+      row.toggleClass('hide', !inHead || !currentTrack);
+      setTicker(row, inHead ? currentTrack : '');
     }
+
+    // сменился стиль или догрузился шрифт — ширина текста другая, бегущую строку считаем заново
+    this.renderFont = function () {
+      function redraw() {
+        applyFontClass(html);
+        html.find('.rrj-player__name').removeData('rrj-text');
+        $('.rrj-head__track').removeData('rrj-text');
+        renderTrack();
+      }
+      redraw();
+      loadFont(redraw);
+    };
 
     this.renderTrack = renderTrack;
 
@@ -2128,6 +2269,21 @@
       icon: MENU_LOGO,
       name: PAGE_TITLE
     });
+    var fonts = {};
+    Object.keys(FONTS).forEach(function (key) {
+      fonts[key] = FONTS[key].name;
+    });
+    Lampa.SettingsApi.addParam({
+      component: PLUGIN_ID,
+      param: { name: STORAGE_FONT, type: 'select', values: fonts, default: FONT_DEFAULT },
+      field: {
+        name: 'Стиль шрифта',
+        description: 'Название, трек и кнопка JK. Шрифт загружается из интернета (Google Fonts)'
+      },
+      onChange: function () {
+        setTimeout(window.rr_jekovski_player.renderFont, 0);
+      }
+    });
     Lampa.SettingsApi.addParam({
       component: PLUGIN_ID,
       param: { name: STORAGE_NP_HEAD, type: 'trigger', default: true },
@@ -2303,10 +2459,12 @@
         '.rrj-player.focus .rrj-player__button{border-color:#111}' +
         '.rrj-player.focus .rrj-player__button i,.rrj-player.focus .rrj-player__button:after{background:#111}' +
         '.rrj-player.focus .rrj-player__button:before{border-top-color:#111}' +
+        fontCss() +
       '</style>'
     );
 
     window.rr_jekovski_player = new player();
+    window.rr_jekovski_player.renderFont();
     addSettings();
 
     // Lampa заново ставит заголовок при каждом открытии страницы
