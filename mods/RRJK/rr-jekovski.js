@@ -1,6 +1,6 @@
 /**
  * Lampa RR Mod — Jekovski
- * Version: 1.1.4
+ * Version: 1.2.0
  *
  * Публичный плагин Radio Record для Lampa.
  * Добавь URL rr-jekovski.js в настройки → расширения — и готово.
@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.1.4';
+  var PLUGIN_VERSION = '1.2.0';
   var PLUGIN_ID = 'rr_jekovski';
   var MENU_TITLE = 'Record JK';
   var PAGE_TITLE = 'Radio Record · Jekovski';
@@ -22,6 +22,8 @@
   var STORAGE_EXTRA = 'rr_jekovski_extra';
   var STORAGE_SYNC_URL = 'rr_jekovski_sync_url';
   var STORAGE_SYNC_OFF = 'rr_jekovski_sync_off';
+  var STORAGE_NP_HEAD = 'rr_jekovski_np_head';
+  var STORAGE_NP_BUTTON = 'rr_jekovski_np_button';
   var HOME_SYNC_FILE = 'rr-stations-extra.json';
   // Публичный дефолт: рядом с плагином. RRJK подставляет {rrjk-sync}/{rrjk-push}.
   var HOME_SYNC_FALLBACK = '{rrjk-sync}';
@@ -181,6 +183,167 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  function settingOn(name) {
+    var val = Lampa.Storage.get(name, 'true');
+    return val !== false && val !== 'false';
+  }
+
+  function isPluginPage() {
+    try {
+      return Lampa.Activity.active().component === PLUGIN_ID;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Текст в одну строку; если не влезает — бесшовная бегущая строка
+  function setTicker(box, text) {
+    text = text || '';
+    if (box.data('rrj-text') === text) return;
+    box.data('rrj-text', text);
+    var span = '<span>' + escapeHtml(text) + '</span>';
+    box.removeClass('rrj-ticker--scroll').html('<div class="rrj-ticker__line">' + span + '</div>');
+    setTimeout(function () {
+      if (box.data('rrj-text') !== text || !box[0]) return;
+      var line = box.find('.rrj-ticker__line');
+      var width = line.find('span')[0] ? line.find('span')[0].offsetWidth : 0;
+      if (!box[0].clientWidth || width <= box[0].clientWidth + 1) return;
+      line.html(span + span);
+      var sec = Math.max(8, Math.round(text.length / 4)) + 's';
+      line.css({ '-webkit-animation-duration': sec, 'animation-duration': sec });
+      box.addClass('rrj-ticker--scroll');
+    }, 40);
+  }
+
+  function trackLine(artist, song) {
+    artist = String(artist || '').trim();
+    song = String(song || '').trim();
+    return artist && song ? artist + ' — ' + song : artist || song;
+  }
+
+  function getText(url, done) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.timeout = 10000;
+    xhr.onload = function () {
+      done(xhr.status >= 200 && xhr.status < 300 ? xhr.responseText || '' : '', xhr.responseURL || url);
+    };
+    xhr.onerror = xhr.ontimeout = function () {
+      done('');
+    };
+    xhr.send();
+    return function () {
+      xhr.onload = xhr.onerror = xhr.ontimeout = null;
+      xhr.abort();
+    };
+  }
+
+  // Трек из HLS-плейлиста: #EXT-X-DATERANGE:...,X-ARTIST="...",X-TITLE="..."
+  function parseHlsTrack(text) {
+    var line = '';
+    text.split('\n').forEach(function (row) {
+      if (row.indexOf('#EXT-X-DATERANGE:') !== 0) return;
+      var artist = row.match(/[:,]X-ARTIST="([^"]*)"/);
+      var song = row.match(/[:,]X-TITLE="([^"]*)"/);
+      if (artist || song) line = trackLine(artist && artist[1], song && song[1]);
+    });
+    return line;
+  }
+
+  // В master-плейлисте берём последний (самый лёгкий) вариант
+  function hlsVariant(text, base) {
+    if (text.indexOf('#EXT-X-STREAM-INF') < 0) return '';
+    var rows = text.split('\n').filter(function (row) {
+      return row.trim() && row.charAt(0) !== '#';
+    });
+    var path = rows.length ? rows[rows.length - 1].trim() : '';
+    if (!path || /^https?:\/\//i.test(path)) return path;
+    if (path.charAt(0) === '/') return base.replace(/^(https?:\/\/[^\/]+).*$/i, '$1') + path;
+    return base.replace(/[?#].*$/, '').replace(/[^\/]*$/, '') + path;
+  }
+
+  function decodeBytes(bytes) {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch (e) {
+      try {
+        return new TextDecoder('windows-1251').decode(bytes);
+      } catch (e2) {
+        return '';
+      }
+    }
+  }
+
+  // Трек из обычного потока (ICY): читаем до первого блока StreamTitle и закрываем
+  function getIcyTrack(url, done) {
+    var LIMIT = 96 * 1024;
+    var reader = null;
+    var finished = false;
+    var timer = null;
+
+    function finish(text) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (reader) {
+        try {
+          var closing = reader.cancel();
+          if (closing && closing.catch) closing.catch(function () {});
+        } catch (e) {}
+      }
+      if (done) done(text || '');
+    }
+
+    if (typeof fetch !== 'function' || typeof TextDecoder === 'undefined') {
+      finish('');
+      return function () {};
+    }
+
+    timer = setTimeout(finish, 10000);
+
+    fetch(url, { headers: { 'Icy-MetaData': '1' }, cache: 'no-store' })
+      .then(function (res) {
+        if (!res.body || !res.body.getReader) return finish('');
+        reader = res.body.getReader();
+        if (finished) {
+          reader.cancel();
+          return;
+        }
+        if (!res.ok) return finish('');
+        var data = new Uint8Array(0);
+
+        function next() {
+          return reader.read().then(function (part) {
+            if (finished) return;
+            if (part.done) return finish('');
+            var joined = new Uint8Array(data.length + part.value.length);
+            joined.set(data);
+            joined.set(part.value, data.length);
+            data = joined;
+
+            var raw = '';
+            for (var i = 0; i < data.length; i += 8192) {
+              raw += String.fromCharCode.apply(null, data.subarray(i, i + 8192));
+            }
+            var from = raw.indexOf("StreamTitle='");
+            var to = from < 0 ? -1 : raw.indexOf("';", from);
+            if (to >= 0) return finish(decodeBytes(data.subarray(from + 13, to)).trim());
+            if (data.length > LIMIT) return finish('');
+            return next();
+          });
+        }
+        return next();
+      })
+      .catch(function () {
+        finish('');
+      });
+
+    return function () {
+      done = null;
+      finish('');
+    };
   }
 
   function pluginScriptSrc() {
@@ -1349,7 +1512,11 @@
     var hls;
     var currentTitle = '';
     var currentStation = null;
+    var currentTrack = '';
     var npTimer = null;
+    var npAbort = null;
+    var npHlsUrl = '';
+    var npGen = 0;
     var npNetwork = new Lampa.Reguest();
     var tryingFallback = false;
     var ignoreAudioErrors = false;
@@ -1433,56 +1600,130 @@
       }, 80);
     }
 
-    function setDisplayName(text, forceScroll) {
-      var safe = escapeHtml(text || 'Radio Record');
-      var box = html.find('.rrj-player__name');
-      box.removeClass('rrj-player__name--scroll');
-      box.html('<div class="rrj-player__track"><span>' + safe + '</span></div>');
-      setTimeout(function () {
-        var span = box.find('span')[0];
-        if (!span) return;
-        if (forceScroll || span.offsetWidth > box.width() + 4) {
-          box.addClass('rrj-player__name--scroll');
-        }
-      }, 40);
+    // Кнопка JK + вторая строка под названием плагина
+    function renderTrack() {
+      var onPage = isPluginPage();
+      var inHead = settingOn(STORAGE_NP_HEAD);
+      var inButton = settingOn(STORAGE_NP_BUTTON) && !(onPage && inHead);
+
+      setTicker(html.find('.rrj-player__name'), (inButton && currentTrack) || currentTitle || 'Radio Record');
+
+      if (!onPage) return; // чужой заголовок не трогаем, Lampa ставит его сама
+      var title = $('.head .head__title').first();
+      var row = title.find('.rrj-head__track');
+      if (!inHead || !currentTrack) {
+        if (row.length) title.text(PAGE_TITLE);
+        return;
+      }
+      if (!row.length) {
+        title.html('<div class="rrj-head"><div class="rrj-head__name"></div><div class="rrj-head__track"></div></div>');
+        title.find('.rrj-head__name').text(PAGE_TITLE);
+        row = title.find('.rrj-head__track');
+      }
+      setTicker(row, currentTrack);
+    }
+
+    this.renderTrack = renderTrack;
+
+    function setTrack(line) {
+      currentTrack = line || '';
+      renderTrack();
     }
 
     function stopNowPlaying() {
+      npGen += 1;
       if (npTimer) {
         clearInterval(npTimer);
         npTimer = null;
       }
+      if (npAbort) {
+        npAbort();
+        npAbort = null;
+      }
+      npHlsUrl = '';
       try {
         npNetwork.clear();
       } catch (e) {}
+      setTrack('');
     }
 
     function fetchNowPlaying() {
-      if (!currentStation || currentStation._extra || !currentStation.id) return;
-      var id = currentStation.id;
-      if (typeof id !== 'number' && !/^\d+$/.test(String(id))) return;
+      if (!currentStation) return;
+      if (npAbort) npAbort();
+      npAbort = null;
 
+      var gen = npGen;
+      var hlsUrl = '';
+      var plainUrl = '';
+      urlCandidates.forEach(function (link) {
+        if (isHls(link)) hlsUrl = hlsUrl || link;
+        else plainUrl = plainUrl || link;
+      });
+      if (url && !isHls(url)) plainUrl = url;
+      // исходный адрес, без подстановки /96/ из normalizeHlsUrl
+      if (isHls(currentStation.stream_hls)) hlsUrl = toHttps(currentStation.stream_hls);
+
+      function alive(fn) {
+        return function (res, finalUrl) {
+          if (gen !== npGen) return;
+          npAbort = null;
+          fn(res, finalUrl);
+        };
+      }
+
+      function fromPlain() {
+        if (!plainUrl) return fromApi();
+        npAbort = getIcyTrack(plainUrl, alive(function (line) {
+          if (line) setTrack(line);
+          else fromApi();
+        }));
+      }
+
+      if (!hlsUrl) return fromPlain();
+
+      // Адрес варианта запоминаем, чтобы не открывать новую сессию на каждый опрос
+      if (npHlsUrl) {
+        npAbort = getText(npHlsUrl, alive(function (text) {
+          var line = parseHlsTrack(text);
+          if (line) setTrack(line);
+          else npHlsUrl = '';
+        }));
+        return;
+      }
+
+      npAbort = getText(hlsUrl, alive(function (text, finalUrl) {
+        var variant = hlsVariant(text, finalUrl);
+        if (!variant) {
+          var own = parseHlsTrack(text);
+          if (own) setTrack(own);
+          else fromPlain();
+          return;
+        }
+        npAbort = getText(variant, alive(function (body) {
+          var line = parseHlsTrack(body);
+          if (!line) return fromPlain();
+          npHlsUrl = variant;
+          setTrack(line);
+        }));
+      }));
+    }
+
+    // API Radio Record не отдаёт CORS — доступен только через нативный запрос Android
+    function fromApi() {
+      if (!currentStation || currentStation._extra || !/^\d+$/.test(String(currentStation.id))) return;
       try {
-        if (npNetwork.timeout) npNetwork.timeout(10000);
-      } catch (e) {}
-
-      npNetwork.silent(
-        HISTORY_URL + id,
+        if (!Lampa.Platform.is('android')) return;
+      } catch (e) {
+        return;
+      }
+      var gen = npGen;
+      npNetwork.native(
+        HISTORY_URL + currentStation.id,
         function (data) {
-          if (typeof data === 'string') {
-            try {
-              data = JSON.parse(data);
-            } catch (e) {
-              return;
-            }
-          }
+          if (gen !== npGen) return;
           var hist = data && data.result && data.result.history;
-          if (!hist || !hist.length) return;
-          var row = hist[0] || {};
-          var artist = row.artist || '';
-          var song = row.song || '';
-          var line = artist && song ? artist + ' — ' + song : artist || song;
-          if (line) setDisplayName(line, true);
+          var line = hist && hist[0] ? trackLine(hist[0].artist, hist[0].song) : '';
+          if (line) setTrack(line);
         },
         function () {}
       );
@@ -1490,9 +1731,8 @@
 
     function startNowPlaying() {
       stopNowPlaying();
-      setDisplayName(currentTitle || 'Radio Record', false);
       fetchNowPlaying();
-      npTimer = setInterval(fetchNowPlaying, 20000);
+      npTimer = setInterval(fetchNowPlaying, 15000);
     }
 
     function tryNextStream(reason) {
@@ -1663,7 +1903,6 @@
     html.on('hover:enter', function () {
       if (played) {
         stop();
-        setDisplayName(currentTitle || 'Radio Record', false);
       } else if (url) {
         play();
         startNowPlaying();
@@ -1697,7 +1936,7 @@
       url = urlCandidates[0] || '';
       currentTitle = (data && data.title) || '';
       html.find('.rrj-player__badge').text('JK');
-      setDisplayName(currentTitle || 'Radio Record', false);
+      renderTrack();
       html.removeClass('hide');
       if (!url) {
         Lampa.Noty.show('У станции нет потока');
@@ -1711,6 +1950,38 @@
       stop();
       html.addClass('hide');
     };
+  }
+
+  function addSettings() {
+    if (!Lampa.SettingsApi) return;
+
+    function redraw() {
+      setTimeout(window.rr_jekovski_player.renderTrack, 0);
+    }
+
+    Lampa.SettingsApi.addComponent({
+      component: PLUGIN_ID,
+      icon: MENU_LOGO,
+      name: PAGE_TITLE
+    });
+    Lampa.SettingsApi.addParam({
+      component: PLUGIN_ID,
+      param: { name: STORAGE_NP_HEAD, type: 'trigger', default: true },
+      field: {
+        name: 'Трек под названием',
+        description: 'Вторая строка в шапке на странице Record JK: исполнитель и песня'
+      },
+      onChange: redraw
+    });
+    Lampa.SettingsApi.addParam({
+      component: PLUGIN_ID,
+      param: { name: STORAGE_NP_BUTTON, type: 'trigger', default: true },
+      field: {
+        name: 'Трек в кнопке JK',
+        description: 'На остальных страницах Lampa. Если выключить, в кнопке останется название станции'
+      },
+      onChange: redraw
+    });
   }
 
   function startPlugin() {
@@ -1736,7 +2007,7 @@
       'rrj_player',
       '<div class="selector rrj-player stop hide">' +
         '<div class="rrj-player__badge">JK</div>' +
-        '<div class="rrj-player__name"><div class="rrj-player__track"><span>Radio Record</span></div></div>' +
+        '<div class="rrj-player__name"></div>' +
         '<div class="rrj-player__button"><i></i><i></i><i></i><i></i></div>' +
       '</div>'
     );
@@ -1771,13 +2042,18 @@
         '.rrj-item.focus .rrj-item__name{color:#E8FF47}' +
         '@keyframes rrj-sound{0%{height:.1em}100%{height:1em}}' +
         '@keyframes rrj-spin{to{transform:rotate(360deg)}}' +
-        '@keyframes rrj-marquee{0%{transform:translate3d(0,0,0)}100%{transform:translate3d(-100%,0,0)}}' +
+        '@-webkit-keyframes rrj-marquee{0%{-webkit-transform:translate3d(0,0,0)}100%{-webkit-transform:translate3d(-50%,0,0)}}' +
+        '@keyframes rrj-marquee{0%{transform:translate3d(0,0,0)}100%{transform:translate3d(-50%,0,0)}}' +
+        '.rrj-ticker__line{display:inline-block;white-space:nowrap;vertical-align:top}' +
+        '.rrj-ticker--scroll .rrj-ticker__line{-webkit-animation:rrj-marquee 14s linear infinite;animation:rrj-marquee 14s linear infinite}' +
+        '.rrj-ticker--scroll .rrj-ticker__line span{padding-right:3em}' +
+        '.rrj-head{line-height:1.15}' +
+        '.rrj-head__name{overflow:hidden;text-overflow:ellipsis}' +
+        '.rrj-head__track{overflow:hidden;max-width:24em;font-size:.58em;font-weight:400;line-height:1.35;color:#E8FF47}' +
         '.rrj-player{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;border-radius:2em;padding:.2em .7em .2em .3em;background:#141414;border:1px solid rgba(232,255,71,.5);box-shadow:0 0 .7em rgba(232,255,71,.2);margin-right:.35em;z-index:50;max-width:22em}' +
         '.rrj-player--float{position:fixed;right:1.2em;bottom:1.2em;margin:0;z-index:100}' +
         '.rrj-player__badge{width:1.4em;height:1.4em;border-radius:50%;background:#E8FF47;color:#111;font-size:.68em;font-weight:800;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;margin-right:.45em;-webkit-flex-shrink:0;flex-shrink:0}' +
         '.rrj-player__name{margin-right:.7em;overflow:hidden;max-width:12em;-webkit-flex:1;flex:1;min-width:4em;font-weight:600;font-size:.92em}' +
-        '.rrj-player__track{display:inline-block;white-space:nowrap}' +
-        '.rrj-player__name--scroll .rrj-player__track{padding-left:100%;animation:rrj-marquee 14s linear infinite}' +
         '.rrj-player__button{position:relative;width:1.35em;height:1.35em;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;-webkit-flex-shrink:0;flex-shrink:0}' +
         '.rrj-player__button i{display:block;width:.16em;background:#E8FF47;margin:0 .07em;animation:rrj-sound 0ms -800ms linear infinite alternate;-webkit-flex-shrink:0;flex-shrink:0}' +
         '.rrj-player__button i:nth-child(1){animation-duration:474ms}' +
@@ -1798,6 +2074,12 @@
     );
 
     window.rr_jekovski_player = new player();
+    addSettings();
+
+    // Lampa заново ставит заголовок при каждом открытии страницы
+    Lampa.Listener.follow('activity', function (e) {
+      if (e.type === 'start') window.rr_jekovski_player.renderTrack();
+    });
 
     try {
       Lampa.Player.listener.follow('start', function () {
