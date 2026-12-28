@@ -1,6 +1,6 @@
 /**
  * Lampa RR Mod — Jekovski
- * Version: 1.2.0
+ * Version: 1.3.0
  *
  * Публичный плагин Radio Record для Lampa.
  * Добавь URL rr-jekovski.js в настройки → расширения — и готово.
@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.2.0';
+  var PLUGIN_VERSION = '1.3.0';
   var PLUGIN_ID = 'rr_jekovski';
   var MENU_TITLE = 'Record JK';
   var PAGE_TITLE = 'Radio Record · Jekovski';
@@ -24,6 +24,9 @@
   var STORAGE_SYNC_OFF = 'rr_jekovski_sync_off';
   var STORAGE_NP_HEAD = 'rr_jekovski_np_head';
   var STORAGE_NP_BUTTON = 'rr_jekovski_np_button';
+  var STORAGE_BARS = 'rr_jekovski_bars';
+  var STORAGE_BARS_STYLE = 'rr_jekovski_bars_style';
+  var STORAGE_BARS_FROM = 'rr_jekovski_bars_from';
   var HOME_SYNC_FILE = 'rr-stations-extra.json';
   // Публичный дефолт: рядом с плагином. RRJK подставляет {rrjk-sync}/{rrjk-push}.
   var HOME_SYNC_FALLBACK = '{rrjk-sync}';
@@ -1502,6 +1505,150 @@
     };
   }
 
+  // Виды индикатора: bands — границы полос в бинах FFT (~90 Гц на бин), map — какая полоса у какого элемента
+  var BANDS_4 = [[1, 3], [3, 9], [9, 30], [30, 90]];
+  var BAR_STYLES = {
+    1: { name: 'Классика', bands: BANDS_4, map: [0, 1, 2, 3], min: 0.15, fn: 'scaleY' },
+    2: {
+      name: 'Эквалайзер',
+      bands: [[1, 2], [2, 4], [4, 8], [8, 16], [16, 32], [32, 60], [60, 100]],
+      map: [0, 1, 2, 3, 4, 5, 6],
+      min: 0.1,
+      fn: 'scaleY'
+    },
+    3: { name: 'Волна', bands: BANDS_4, map: [3, 2, 1, 0, 1, 2, 3], min: 0.12, fn: 'scaleY' },
+    4: { name: 'Точки', bands: BANDS_4, map: [3, 1, 0, 1, 3], min: 0.3, fn: 'scale' },
+    5: { name: 'Пульс', bands: BANDS_4, map: [0, 1, 3], min: 0.45, fn: 'scale' },
+    6: {
+      name: 'Заливка фона',
+      bands: [
+        [1, 2], [2, 3], [3, 4], [4, 5], [5, 7], [7, 9], [9, 12], [12, 16],
+        [16, 21], [21, 27], [27, 35], [35, 45], [45, 57], [57, 72], [72, 90], [90, 110]
+      ],
+      map: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+      min: 0.06,
+      fn: 'scaleY'
+    }
+  };
+
+  var BAR_FROM = { auto: 'Авто', center: 'От центра', bottom: 'Снизу', top: 'Сверху' };
+
+  function barStyleId() {
+    var id = String(Lampa.Storage.get(STORAGE_BARS_STYLE, '1'));
+    return BAR_STYLES[id] ? id : '1';
+  }
+
+  /**
+   * Полоски в кнопке JK по реальному звуку.
+   * Анализируем копию (captureStream), сам звук идёт как шёл — заглушить его нельзя.
+   * Не поддерживается или копия пустая → остаётся обычная CSS-анимация.
+   */
+  function soundBars(audio, html) {
+    var ctx = null;
+    var source = null;
+    var analyser = null;
+    var frame = 0;
+
+    // нарисовать выбранный в настройках вид
+    function build() {
+      var id = barStyleId();
+      Object.keys(BAR_STYLES).forEach(function (key) {
+        html.toggleClass('rrj-bars-' + key, key === id);
+      });
+      var from = Lampa.Storage.get(STORAGE_BARS_FROM, 'auto');
+      Object.keys(BAR_FROM).forEach(function (key) {
+        html.toggleClass('rrj-from-' + key, key === from);
+      });
+      html.find('.rrj-player__button').html(new Array(BAR_STYLES[id].map.length + 1).join('<i></i>'));
+    }
+
+    function stop() {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      try {
+        if (source) source.disconnect();
+      } catch (e) {}
+      source = null;
+      html.removeClass('rrj-player--live');
+      html.find('.rrj-player__button i').css({ '-webkit-transform': '', transform: '' });
+      try {
+        if (ctx && ctx.state === 'running') ctx.suspend();
+      } catch (e) {}
+    }
+
+    function start() {
+      stop();
+      var AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!settingOn(STORAGE_BARS) || !AudioCtx || !audio.captureStream) return;
+
+      try {
+        var stream = audio.captureStream();
+        if (!stream.getAudioTracks().length) return;
+        if (!ctx) {
+          ctx = new AudioCtx();
+          analyser = ctx.createAnalyser();
+          analyser.fftSize = 512;
+          analyser.smoothingTimeConstant = 0.3;
+          analyser.minDecibels = -85;
+          analyser.maxDecibels = -10; // иначе громкий бас упирается в потолок
+        }
+        if (ctx.state === 'suspended') ctx.resume();
+        source = ctx.createMediaStreamSource(stream);
+        source.connect(analyser);
+      } catch (e) {
+        console.log('RR Jekovski', 'bars', e && e.message);
+        stop();
+        return;
+      }
+
+      var bars = html.find('.rrj-player__button i').toArray();
+      var data = new Uint8Array(analyser.frequencyBinCount);
+      var style = BAR_STYLES[barStyleId()];
+      var state = style.bands.map(function () {
+        return { low: -1, high: -1, level: 0 };
+      });
+      var last = 0;
+
+      function draw(now) {
+        frame = requestAnimationFrame(draw);
+        if (now - last < 30) return; // ~30 кадров/с, чтобы не грузить ТВ
+        last = now;
+        analyser.getByteFrequencyData(data);
+
+        var loud = 0;
+        var levels = style.bands.map(function (band, i) {
+          var sum = 0;
+          for (var n = band[0]; n < band[1]; n++) sum += data[n];
+          var val = sum / (band[1] - band[0]);
+          var st = state[i];
+          loud += val;
+          // подстраиваемся под станцию: границы за секунду-две подтягиваются к текущему уровню
+          if (val && st.low < 0) st.low = st.high = val;
+          st.high = val > st.high ? val : st.high + (val - st.high) * 0.02;
+          st.low = val < st.low ? val : st.low + (val - st.low) * 0.02;
+          var target = Math.max(0, val - st.low) / Math.max(14, st.high - st.low);
+          // вверх резко, вниз плавно
+          st.level += (target - st.level) * (target > st.level ? 0.6 : 0.2);
+          return st.level;
+        });
+
+        // тишина или пустая копия — пусть играет обычная анимация
+        html.toggleClass('rrj-player--live', loud > 0);
+        if (!loud) return;
+        bars.forEach(function (bar, i) {
+          var scale = style.fn + '(' + (style.min + (1 - style.min) * levels[style.map[i]]).toFixed(3) + ')';
+          bar.style.webkitTransform = scale;
+          bar.style.transform = scale;
+        });
+      }
+
+      frame = requestAnimationFrame(draw);
+    }
+
+    build();
+    return { start: start, stop: stop, build: build };
+  }
+
   function player() {
     var html = Lampa.Template.get('rrj_player', {});
     var audio = new Audio();
@@ -1522,6 +1669,8 @@
     var ignoreAudioErrors = false;
     var playGen = 0;
     var watchTimer = null;
+    var bars = soundBars(audio, html);
+    var noCors = {};
 
     function clearWatchdog() {
       if (watchTimer) {
@@ -1560,6 +1709,7 @@
       html.toggleClass('loading', false);
       html.toggleClass('stop', false);
       html.toggleClass('playing', true);
+      bars.start();
     });
 
     audio.addEventListener('waiting', function () {
@@ -1624,6 +1774,12 @@
     }
 
     this.renderTrack = renderTrack;
+
+    this.renderBars = function () {
+      bars.stop();
+      bars.build();
+      if (isActivelyPlaying()) bars.start();
+    };
 
     function setTrack(line) {
       currentTrack = line || '';
@@ -1738,9 +1894,12 @@
     function tryNextStream(reason) {
       if (tryingFallback) return true;
       if (isActivelyPlaying()) return true;
-      if (urlIndex + 1 >= urlCandidates.length) return false;
+      // поток не пускает с CORS — тот же адрес ещё раз, без анализа звука
+      var retryPlain = audio.crossOrigin && !noCors[url] && reason !== 'watchdog';
+      if (!retryPlain && urlIndex + 1 >= urlCandidates.length) return false;
       tryingFallback = true;
-      urlIndex += 1;
+      if (retryPlain) noCors[url] = true;
+      else urlIndex += 1;
       url = urlCandidates[urlIndex];
       console.log('RR Jekovski', 'fallback', reason, url);
       clearWatchdog();
@@ -1759,6 +1918,8 @@
 
     function prepare() {
       destroyHls();
+      bars.stop();
+      audio.removeAttribute('crossorigin');
 
       if (!url) {
         clearWatchdog();
@@ -1838,6 +1999,8 @@
     }
 
     function load() {
+      // для полосок нужен CORS; если анализ недоступен — не трогаем
+      if (audio.captureStream && settingOn(STORAGE_BARS) && !noCors[url]) audio.crossOrigin = 'anonymous';
       audio.src = url;
       audio.load();
       start();
@@ -1895,6 +2058,7 @@
       html.toggleClass('stop', true);
       html.toggleClass('loading', false);
       html.toggleClass('playing', false);
+      bars.stop();
       destroyHls();
       clearAudioSrc();
       stopNowPlaying();
@@ -1982,6 +2146,44 @@
       },
       onChange: redraw
     });
+    Lampa.SettingsApi.addParam({
+      component: PLUGIN_ID,
+      param: { name: STORAGE_BARS, type: 'trigger', default: true },
+      field: {
+        name: 'Полоски под музыку',
+        description: 'Полоски в кнопке JK двигаются по звуку станции. Если выключить, останется простая анимация'
+      },
+      onChange: function () {
+        setTimeout(window.rr_jekovski_player.renderBars, 0);
+      }
+    });
+
+    var styles = {};
+    Object.keys(BAR_STYLES).forEach(function (key) {
+      styles[key] = key + '. ' + BAR_STYLES[key].name;
+    });
+    Lampa.SettingsApi.addParam({
+      component: PLUGIN_ID,
+      param: { name: STORAGE_BARS_STYLE, type: 'select', values: styles, default: '1' },
+      field: {
+        name: 'Вид полосок',
+        description: 'Как выглядит индикатор звука в кнопке JK'
+      },
+      onChange: function () {
+        setTimeout(window.rr_jekovski_player.renderBars, 0);
+      }
+    });
+    Lampa.SettingsApi.addParam({
+      component: PLUGIN_ID,
+      param: { name: STORAGE_BARS_FROM, type: 'select', values: BAR_FROM, default: 'auto' },
+      field: {
+        name: 'Откуда растут полоски',
+        description: 'Для видов 1, 2, 3 и 6. Авто: эквалайзер и заливка снизу, остальные от центра'
+      },
+      onChange: function () {
+        setTimeout(window.rr_jekovski_player.renderBars, 0);
+      }
+    });
   }
 
   function startPlugin() {
@@ -2008,7 +2210,7 @@
       '<div class="selector rrj-player stop hide">' +
         '<div class="rrj-player__badge">JK</div>' +
         '<div class="rrj-player__name"></div>' +
-        '<div class="rrj-player__button"><i></i><i></i><i></i><i></i></div>' +
+        '<div class="rrj-player__button"></div>' +
       '</div>'
     );
 
@@ -2040,7 +2242,10 @@
         '.rrj-item__name{font-size:.85em;line-height:1.2;margin-top:.45em;max-height:2.4em;overflow:hidden}' +
         '.rrj-item.focus .rrj-item__imgbox{border-color:#E8FF47;box-shadow:0 0 0 .2em #E8FF47,0 0 1.1em rgba(232,255,71,.45)}' +
         '.rrj-item.focus .rrj-item__name{color:#E8FF47}' +
-        '@keyframes rrj-sound{0%{height:.1em}100%{height:1em}}' +
+        '@-webkit-keyframes rrj-pulse{0%{-webkit-transform:scale(.4)}100%{-webkit-transform:scale(1)}}' +
+        '@keyframes rrj-pulse{0%{transform:scale(.4)}100%{transform:scale(1)}}' +
+        '@-webkit-keyframes rrj-sound{0%{-webkit-transform:scaleY(.15)}100%{-webkit-transform:scaleY(1)}}' +
+        '@keyframes rrj-sound{0%{transform:scaleY(.15)}100%{transform:scaleY(1)}}' +
         '@keyframes rrj-spin{to{transform:rotate(360deg)}}' +
         '@-webkit-keyframes rrj-marquee{0%{-webkit-transform:translate3d(0,0,0)}100%{-webkit-transform:translate3d(-50%,0,0)}}' +
         '@keyframes rrj-marquee{0%{transform:translate3d(0,0,0)}100%{transform:translate3d(-50%,0,0)}}' +
@@ -2055,11 +2260,39 @@
         '.rrj-player__badge{width:1.4em;height:1.4em;border-radius:50%;background:#E8FF47;color:#111;font-size:.68em;font-weight:800;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;margin-right:.45em;-webkit-flex-shrink:0;flex-shrink:0}' +
         '.rrj-player__name{margin-right:.7em;overflow:hidden;max-width:12em;-webkit-flex:1;flex:1;min-width:4em;font-weight:600;font-size:.92em}' +
         '.rrj-player__button{position:relative;width:1.35em;height:1.35em;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;-webkit-flex-shrink:0;flex-shrink:0}' +
-        '.rrj-player__button i{display:block;width:.16em;background:#E8FF47;margin:0 .07em;animation:rrj-sound 0ms -800ms linear infinite alternate;-webkit-flex-shrink:0;flex-shrink:0}' +
-        '.rrj-player__button i:nth-child(1){animation-duration:474ms}' +
-        '.rrj-player__button i:nth-child(2){animation-duration:433ms}' +
-        '.rrj-player__button i:nth-child(3){animation-duration:407ms}' +
-        '.rrj-player__button i:nth-child(4){animation-duration:458ms}' +
+        '.rrj-player__button i{display:block;width:.16em;height:1em;border-radius:.08em;background:#E8FF47;margin:0 .07em;-webkit-animation:rrj-sound 600ms -800ms ease-in-out infinite alternate;animation:rrj-sound 600ms -800ms ease-in-out infinite alternate;-webkit-flex-shrink:0;flex-shrink:0}' +
+        '.rrj-player__button i:nth-child(1){-webkit-animation-duration:620ms;animation-duration:620ms}' +
+        '.rrj-player__button i:nth-child(2){-webkit-animation-duration:470ms;animation-duration:470ms}' +
+        '.rrj-player__button i:nth-child(3){-webkit-animation-duration:540ms;animation-duration:540ms}' +
+        '.rrj-player__button i:nth-child(4){-webkit-animation-duration:700ms;animation-duration:700ms}' +
+        '.rrj-player__button i:nth-child(5){-webkit-animation-duration:520ms;animation-duration:520ms}' +
+        '.rrj-player__button i:nth-child(6){-webkit-animation-duration:660ms;animation-duration:660ms}' +
+        '.rrj-player__button i:nth-child(7){-webkit-animation-duration:580ms;animation-duration:580ms}' +
+        '.rrj-player__button i:nth-child(n+8){-webkit-animation-duration:540ms;animation-duration:540ms}' +
+        '.rrj-player__button i:nth-child(2n+9){-webkit-animation-duration:690ms;animation-duration:690ms}' +
+        '.rrj-player__button i:nth-child(3n+10){-webkit-animation-duration:450ms;animation-duration:450ms}' +
+        '.rrj-bars-2 .rrj-player__button,.rrj-bars-3 .rrj-player__button{width:1.6em}' +
+        '.rrj-bars-2 .rrj-player__button i,.rrj-bars-3 .rrj-player__button i{width:.13em;margin:0 .045em}' +
+        '.rrj-bars-2 .rrj-player__button i,.rrj-bars-6 .rrj-player__button i{-webkit-transform-origin:50% 100%;transform-origin:50% 100%;border-radius:.05em .05em 0 0}' +
+        '.rrj-from-center.rrj-bars-1 .rrj-player__button i,.rrj-from-center.rrj-bars-2 .rrj-player__button i,.rrj-from-center.rrj-bars-3 .rrj-player__button i,.rrj-from-center.rrj-bars-6 .rrj-player__button i{-webkit-transform-origin:50% 50%;transform-origin:50% 50%;border-radius:.08em}' +
+        '.rrj-from-bottom.rrj-bars-1 .rrj-player__button i,.rrj-from-bottom.rrj-bars-2 .rrj-player__button i,.rrj-from-bottom.rrj-bars-3 .rrj-player__button i,.rrj-from-bottom.rrj-bars-6 .rrj-player__button i{-webkit-transform-origin:50% 100%;transform-origin:50% 100%;border-radius:.05em .05em 0 0}' +
+        '.rrj-from-top.rrj-bars-1 .rrj-player__button i,.rrj-from-top.rrj-bars-2 .rrj-player__button i,.rrj-from-top.rrj-bars-3 .rrj-player__button i,.rrj-from-top.rrj-bars-6 .rrj-player__button i{-webkit-transform-origin:50% 0;transform-origin:50% 0;border-radius:0 0 .05em .05em}' +
+        '.rrj-bars-4 .rrj-player__button{width:1.9em}' +
+        '.rrj-bars-4 .rrj-player__button i{width:.32em;height:.32em;margin:0 .03em;border-radius:50%;-webkit-animation-name:rrj-pulse;animation-name:rrj-pulse}' +
+        '.rrj-bars-5 .rrj-player__button i{position:absolute;left:50%;top:50%;width:.4em;height:.4em;margin:-.2em 0 0 -.2em;border-radius:50%;-webkit-animation-name:rrj-pulse;animation-name:rrj-pulse}' +
+        '.rrj-player.rrj-bars-5 .rrj-player__button i+i{box-sizing:border-box;width:.85em;height:.85em;margin:-.425em 0 0 -.425em;background:none;border:.09em solid #E8FF47;opacity:.75}' +
+        '.rrj-player.rrj-bars-5 .rrj-player__button i+i+i{width:1.3em;height:1.3em;margin:-.65em 0 0 -.65em;opacity:.45}' +
+        '.rrj-player.focus.rrj-bars-5 .rrj-player__button i+i{border-color:#111}' +
+        '.rrj-player.stop .rrj-player__button,.rrj-player.loading .rrj-player__button{width:1.35em}' +
+        '.rrj-bars-6:not(.rrj-player--float){position:relative}' +
+        '.rrj-bars-6{overflow:hidden;box-sizing:border-box;min-height:-webkit-calc(1.75em + 2px);min-height:calc(1.75em + 2px)}' +
+        '.rrj-bars-6.playing:not(.loading) .rrj-player__badge,.rrj-bars-6.playing:not(.loading) .rrj-player__name{position:relative;z-index:1}' +
+        '.rrj-bars-6.playing:not(.loading) .rrj-player__name{margin-right:2.05em}' +
+        '.rrj-bars-6.playing:not(.loading) .rrj-player__button{position:absolute;left:0;top:0;width:100%;height:100%;opacity:.4}' +
+        '.rrj-bars-6.playing:not(.loading) .rrj-player__button i{-webkit-box-flex:1;-webkit-flex:1 1 0;flex:1 1 0;width:auto;height:100%;margin:0 .05em}' +
+        '.rrj-player.focus.rrj-bars-6 .rrj-player__button{opacity:.25}' +
+        '.rrj-player.focus.rrj-bars-6.stop .rrj-player__button,.rrj-player.focus.rrj-bars-6.loading .rrj-player__button{opacity:1}' +
+        '.rrj-player.rrj-player--live .rrj-player__button i{-webkit-animation:none;animation:none}' +
         '.rrj-player.stop .rrj-player__button{border-radius:100%;border:.16em solid #E8FF47}' +
         '.rrj-player.stop .rrj-player__button i{display:none}' +
         '.rrj-player.stop .rrj-player__button:after{content:\"\";width:.4em;height:.4em;background:#E8FF47}' +
