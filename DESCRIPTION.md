@@ -4,13 +4,13 @@
 
 **Radio Record · Jekovski** — неофициальный плагин Radio Record для Lampa: все станции RR, жанры, Now Playing и свои станции. Один URL — без своего сервера.
 
-Версия: **1.4.0** · Меню: **Record JK**
+Версия: **1.4.1** · Меню: **Record JK**
 
 ---
 
 ## Для поста / Telegram / форума
 
-📻 **Record JK (Jekovski) v1.4.0**
+📻 **Record JK (Jekovski) v1.4.1**
 
 Плагин Radio Record для Lampa — один URL, без своего сервера.
 

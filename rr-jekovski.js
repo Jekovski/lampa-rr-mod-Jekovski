@@ -1,6 +1,6 @@
 /**
  * Lampa RR Mod — Jekovski
- * Version: 1.4.0
+ * Version: 1.4.1
  *
  * Публичный плагин Radio Record для Lampa.
  * Добавь URL rr-jekovski.js в настройки → расширения — и готово.
@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.4.0';
+  var PLUGIN_VERSION = '1.4.1';
   var PLUGIN_ID = 'rr_jekovski';
   var MENU_TITLE = 'Record JK';
   var PAGE_TITLE = 'Radio Record · Jekovski';
@@ -1801,6 +1801,8 @@
     var watchTimer = null;
     var bars = soundBars(audio, html);
     var noCors = {};
+    var REPEAT_DELAYS = [1500, 3000]; // паузы перед повтором, если у станции один адрес
+    var repeats = 0;
 
     function clearWatchdog() {
       if (watchTimer) {
@@ -1815,7 +1817,7 @@
       watchTimer = setTimeout(function () {
         if (gen !== playGen) return;
         if (isActivelyPlaying()) return;
-        console.log('RR Jekovski', 'watchdog', url);
+        console.log('RR Jekovski', 'watchdog', url, 'ready ' + audio.readyState + ' net ' + audio.networkState + ' paused ' + audio.paused);
         if (tryNextStream('watchdog')) return;
         html.toggleClass('loading', false);
         html.toggleClass('stop', true);
@@ -2037,10 +2039,15 @@
       if (isActivelyPlaying()) return true;
       // поток не пускает с CORS — тот же адрес ещё раз, без анализа звука
       var retryPlain = audio.crossOrigin && !noCors[url] && reason !== 'watchdog';
-      if (!retryPlain && urlIndex + 1 >= urlCandidates.length) return false;
+      var hasNext = urlIndex + 1 < urlCandidates.length;
+      var repeat =
+        !retryPlain && !hasNext && urlCandidates.length === 1 && reason !== 'not allowed' && repeats < REPEAT_DELAYS.length;
+      if (!retryPlain && !hasNext && !repeat) return false;
       tryingFallback = true;
+      var delay = repeat ? REPEAT_DELAYS[repeats++] : 30;
       if (retryPlain) noCors[url] = true;
-      else urlIndex += 1;
+      else if (repeat) delete noCors[url]; // не ответил и без CORS — дело было не в нём
+      else if (hasNext) urlIndex += 1;
       url = urlCandidates[urlIndex];
       console.log('RR Jekovski', 'fallback', reason, url);
       clearWatchdog();
@@ -2050,10 +2057,10 @@
       html.toggleClass('stop', false);
       var gen = playGen;
       setTimeout(function () {
-        tryingFallback = false;
         if (gen !== playGen) return;
+        tryingFallback = false;
         prepare();
-      }, 30);
+      }, delay);
       return true;
     }
 
@@ -2170,7 +2177,7 @@
             if (name === 'AbortError') return;
             if (isActivelyPlaying() || tryingFallback) return;
             console.log('RR Jekovski', 'play error:', e && e.message);
-            if (tryNextStream('play reject')) return;
+            if (tryNextStream(name === 'NotAllowedError' ? 'not allowed' : 'play reject')) return;
             if (isActivelyPlaying()) return;
             clearWatchdog();
             html.toggleClass('loading', false);
@@ -2184,6 +2191,7 @@
       playGen += 1;
       played = false;
       tryingFallback = false;
+      repeats = 0;
       clearWatchdog();
       html.toggleClass('loading', true);
       html.toggleClass('stop', false);
