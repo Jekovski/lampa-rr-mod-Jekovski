@@ -1,6 +1,6 @@
 # Radio Record · Jekovski
 
-**Версия 1.4.1** — плагин [Radio Record](https://www.radiorecord.ru/) для [Lampa](https://github.com/yumata/lampa).
+**Версия 1.4.2** — плагин [Radio Record](https://www.radiorecord.ru/) для [Lampa](https://github.com/yumata/lampa).
 
 Добавил одну ссылку в расширения — работает на ТВ, Android и Web. Свой сервер не нужен (но можно поставить и на свой Lampac NextGen).
 

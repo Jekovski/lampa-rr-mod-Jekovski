@@ -1,6 +1,6 @@
 /**
  * Lampa RR Mod — Jekovski
- * Version: 1.4.1
+ * Version: 1.4.2
  *
  * Публичный плагин Radio Record для Lampa.
  * Добавь URL rr-jekovski.js в настройки → расширения — и готово.
@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.4.1';
+  var PLUGIN_VERSION = '1.4.2';
   var PLUGIN_ID = 'rr_jekovski';
   var MENU_TITLE = 'Record JK';
   var PAGE_TITLE = 'Radio Record · Jekovski';
@@ -25,6 +25,7 @@
   var STORAGE_NP_HEAD = 'rr_jekovski_np_head';
   var STORAGE_NP_BUTTON = 'rr_jekovski_np_button';
   var STORAGE_BARS = 'rr_jekovski_bars';
+  var STORAGE_FEED = 'rr_jekovski_feed';
   var STORAGE_FONT = 'rr_jekovski_font';
   var STORAGE_BARS_STYLE = 'rr_jekovski_bars_style';
   var STORAGE_BARS_FROM = 'rr_jekovski_bars_from';
@@ -1565,6 +1566,8 @@
       node.toggleClass('rrj-font-' + key, key === id && !!fontReady[key]);
     });
     node.toggleClass('rrj-sunset', !!FONTS[id].sunset);
+    // вкладки и выделение плиток — в тон стилю
+    $('body').toggleClass('rrj-tone-sunset', !!FONTS[id].sunset);
   }
 
   // Подгружаем только выбранный шрифт; done — когда можно заново измерить ширину текста
@@ -1623,6 +1626,7 @@
 
     var pink = '#FF6F91';
     var on = '.rrj-player.rrj-sunset:not(.focus)';
+    var tone = '.rrj-tone-sunset ';
     return css +
       '.rrj-sunset .rrj-head__name{display:inline-block;max-width:100%;vertical-align:top;color:#FF7F8E;background:-webkit-linear-gradient(left,#FFB45E,#FF5F8F 55%,#B06BFF);background:linear-gradient(90deg,#FFB45E,#FF5F8F 55%,#B06BFF);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}' +
       '.rrj-sunset .rrj-head__track{color:#FF9EBB}' +
@@ -1632,7 +1636,15 @@
       on + ' .rrj-player__badge,' + on + ' .rrj-player__button i,' + on + '.stop .rrj-player__button:after{background:' + pink + '}' +
       on + '.stop .rrj-player__button{border-color:' + pink + '}' +
       on + '.loading .rrj-player__button:before{border-top-color:' + pink + '}' +
-      on + '.rrj-bars-5 .rrj-player__button i+i{background:none;border-color:' + pink + '}';
+      on + '.rrj-bars-5 .rrj-player__button i+i{background:none;border-color:' + pink + '}' +
+      tone + '.rrj-tab--active{background:rgba(255,111,145,.16);border-color:' + pink + ';color:' + pink + '}' +
+      tone + '.rrj-tab--active .rrj-tab__count{color:' + pink + '}' +
+      tone + '.rrj-tab--add{border-color:rgba(255,111,145,.55);color:' + pink + '}' +
+      tone + '.rrj-tab.focus{background:' + pink + ';border-color:' + pink + ';color:#111}' +
+      tone + '.rrj-tab.focus .rrj-tab__count{color:#111}' +
+      tone + '.rrj-item__imgbox--add{border-color:rgba(255,111,145,.55);background:rgba(255,111,145,.06)}' +
+      tone + '.rrj-item__plus,' + tone + '.rrj-item.focus .rrj-item__name{color:' + pink + '}' +
+      tone + '.rrj-item.focus .rrj-item__imgbox{border-color:' + pink + ';box-shadow:0 0 0 .2em ' + pink + ',0 0 1.1em rgba(255,111,145,.45)}';
   }
 
   // Виды индикатора: bands — границы полос в бинах FFT (~90 Гц на бин), map — какая полоса у какого элемента
@@ -1722,7 +1734,7 @@
           analyser.minDecibels = -85;
           analyser.maxDecibels = -10; // иначе громкий бас упирается в потолок
         }
-        if (ctx.state === 'suspended') ctx.resume();
+        ctx.resume(); // без проверки state: suspend() из stop() мог ещё не завершиться
         source = ctx.createMediaStreamSource(stream);
         source.connect(analyser);
       } catch (e) {
@@ -1803,6 +1815,9 @@
     var noCors = {};
     var REPEAT_DELAYS = [1500, 3000]; // паузы перед повтором, если у станции один адрес
     var repeats = 0;
+    var feed = null; // подача потока в браузер по частям (MediaSource)
+    var feedTimer = null;
+    var noFeed = {};
 
     function clearWatchdog() {
       if (watchTimer) {
@@ -1835,6 +1850,7 @@
     }
 
     audio.addEventListener('playing', function () {
+      if (feed) Lampa.Storage.set(STORAGE_FEED, navigator.userAgent);
       played = true;
       tryingFallback = false;
       clearWatchdog();
@@ -1868,7 +1884,111 @@
       }
     }
 
+    function canFeed() {
+      try {
+        return !!(
+          window.MediaSource && window.fetch && window.AbortController && window.ReadableStream &&
+          MediaSource.isTypeSupported('audio/mpeg')
+        );
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function stopFeed() {
+      if (feedTimer) {
+        clearTimeout(feedTimer);
+        feedTimer = null;
+      }
+      if (!feed) return;
+      var old = feed;
+      feed = null;
+      try {
+        old.abort.abort();
+      } catch (e) {}
+      try {
+        URL.revokeObjectURL(old.src);
+      } catch (e) {}
+    }
+
+    // Новые Edge/Chrome копят около 1 МБ прямого MP3-потока, прежде чем дать звук, — это минута и больше.
+    // Тот же поток, поданный частями, играет сразу.
+    function startFeed() {
+      stopFeed();
+      var link = url;
+      var media = new MediaSource();
+      var me = { abort: new AbortController(), src: URL.createObjectURL(media) };
+      var fed = false;
+      feed = me;
+      console.log('RR Jekovski', 'feed', link);
+
+      function fail(e) {
+        if (feed !== me) return;
+        console.log('RR Jekovski', 'feed fail', e && e.message);
+        if (fed) {
+          // звук уже шёл — обрыв, как у обычного потока
+          try {
+            media.endOfStream();
+          } catch (err) {}
+          return;
+        }
+        noFeed[link] = true;
+        stopFeed();
+        armWatchdog();
+        load();
+      }
+
+      media.addEventListener('sourceopen', function () {
+        if (feed !== me || media.sourceBuffers.length) return;
+        fetch(link, { signal: me.abort.signal, cache: 'no-store' })
+          .then(function (res) {
+            if (feed !== me) return;
+            var type = String(res.headers.get('content-type') || '').split(';')[0];
+            if (!res.ok || !res.body || !MediaSource.isTypeSupported(type)) throw new Error('feed ' + res.status + ' ' + type);
+            var reader = res.body.getReader();
+            var buffer = media.addSourceBuffer(type);
+
+            function next() {
+              reader.read().then(function (part) {
+                if (feed !== me) return;
+                if (part.done) throw new Error('stream end');
+                buffer.appendBuffer(part.value);
+                fed = true;
+              }).catch(fail);
+            }
+
+            buffer.addEventListener('updateend', function () {
+              if (feed !== me) return;
+              try {
+                // проигранное не копим
+                if (audio.currentTime > 90 && buffer.buffered.length && buffer.buffered.start(0) < audio.currentTime - 60) {
+                  buffer.remove(0, audio.currentTime - 30);
+                  return;
+                }
+              } catch (e) {}
+              next();
+            });
+            next();
+          })
+          .catch(fail);
+      });
+
+      audio.src = me.src;
+      start();
+    }
+
+    // Обычный запуск не дал даже заголовка за 2 с — переходим на подачу частями и запоминаем это для браузера
+    function armFeed() {
+      var link = url;
+      feedTimer = setTimeout(function () {
+        feedTimer = null;
+        if (url !== link || tryingFallback || isActivelyPlaying()) return;
+        if (audio.readyState === 0 && audio.networkState === 2) startFeed();
+      }, 2000);
+    }
+
     function clearAudioSrc() {
+      stopFeed();
       ignoreAudioErrors = true;
       try {
         audio.pause();
@@ -2066,6 +2186,7 @@
 
     function prepare() {
       destroyHls();
+      stopFeed();
       bars.stop();
       audio.removeAttribute('crossorigin');
 
@@ -2079,7 +2200,13 @@
       armWatchdog();
 
       if (!isHls(url)) {
+        var feedable = !noFeed[url] && canFeed();
+        if (feedable && !/aac/i.test(url) && Lampa.Storage.get(STORAGE_FEED, '') === navigator.userAgent) {
+          startFeed();
+          return;
+        }
         load();
+        if (feedable) armFeed();
         return;
       }
 
